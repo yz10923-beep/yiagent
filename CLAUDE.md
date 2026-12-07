@@ -87,7 +87,22 @@ Plan: `docs/ROADMAP.md` (S0-S5). Setup and the VM: `docs/SETUP.md`.
 
 ## Status (2026-10-11)
 
-**Current stage: S0 done (checked on the VM 2026-10-11, gaps closed); next: S1 (data).**
+**Current stage: S5 (next). S4 closed (2026-10-13): on the 283-case test split, run
+once, the final agent (Sonnet 5.5 + prompt v2 + tools v2) scores AC@1 0.98 (BARO 0.29),
+Avg@5 0.99 (0.79), fault type 189/283, F1 RE2 0.75 / RE3 0.40, $0.041 a case.
+S5 step 1 (Bank data: fetch, check, cut, inspect, audit, load) built and tested on a
+synthetic Bank and run on the VM (cut v2, audit clean; dev loading). Step 2, the grader
+(OpenRCA's evaluate() vendored; Microsoft's archived run re-graded 136/136; the bar:
+strict 0.16 on test), built; the harness hash changed (Bank files added): Yi re-approves
+(SETUP step 13; done, replay 136/136 on the VM). S4 addendum, the one-call baseline
+(`--mode one-call`, `agent/summary.py`): on dev one call scores top-1 0.91 and fault type
+38.5/77 against the agent's 1.00 and 46.0, so by the pre-set rule the loop earns its
+cost (ROADMAP "S4 addendum"); on test one call 0.93 / 164 against the agent's 0.98 / 189.
+Bank dev loaded (34 cases). S5 step 3, the agent on Bank (`agent/bank.py`, `yi agent
+bank-run`): dev strict 0.53 / mean 0.60 (Microsoft's archived agent 0.12 / 0.22; placebo
+0.00 / 0.07, so not a leak). The prompt A/B: bank-v1 18.5, bank-v2 19.0 strict of 34
+(two runs each; noise +-2), so by the rule bank-v1 stays as the final Bank agent. Next:
+bank-v1 on the 102 test queries, once (`--unload-after`, SETUP step 15), then deploy.**
 
 Done in S0:
 - Repo, `pyproject.toml` (uv, Python 3.12), Makefile, `make verify` (ruff, mypy --strict,
@@ -111,19 +126,72 @@ Done in S0:
 - Docs: `README.md`, `docs/SETUP.md` (what runs where, VM sizing and steps,
   troubleshooting), `docs/ROADMAP.md` (stages, data facts, open decisions).
 
+Done in S1 (decisions in `docs/ROADMAP.md`, "S1 decisions"):
+- `yi data fetch|check|inspect|audit|load|unload` (`src/yi_agent/cli.py`).
+- Labels frozen in `evals/grader/labels.json` (360 cases, opaque ids `c` + 10 hex), the
+  grouped stratified split in `evals/split.json` (dev 77, dev_small 24, test 283); both
+  sha256-pinned in `tests/unit/test_split.py`.
+- Telemetry reader (time unit detected per column, metrics in long form, NaN/null
+  counted), loader into `yi-<id>-{logs,traces,metrics}` with every count verified and
+  cleanup on failure; alert (onset = inject_time, as the baselines get).
+- Leakage tests: the alert over all 360 real cases, index names, loaded documents
+  (no name, no path, no root_cause.txt). 456 unit + 8 Elasticsearch tests.
+- On the VM: `check` 0 problems, `inspect` (real schemas: traces' `time` is 'HH:MM', the
+  start is `startTime` in us), leak `audit` over all 360 cases clean, dev_small (24
+  cases, 17.7M documents, 2.2 GB) loaded and verified in 17.5 min. Loading is
+  load-once-and-keep (`ensure_loaded`). Numbers and decisions in ROADMAP ("S1 status").
+
+Done in S2 so far (decisions and the paper's facts in `docs/ROADMAP.md`):
+- The report format (`eval/report.py`): ranked root causes, fault type, typed citations
+  (log line, span, metric + direction). The agent in S3 must return exactly this.
+- Graders (`eval/scoring.py`, `grade.py`, `grounding.py`): AC@1/AC@3/Avg@5 as RCAEval
+  defines them, chance per case, fault macro-F1 per suite, grounding (exists, holds, on
+  target) and expected evidence (the paper's root-cause indicator per fault), all read
+  from the source Parquet, not Elasticsearch. A run must cover its whole split.
+- Baselines (`eval/baselines.py`): oracle, empty, wrong, random, BARO (numpy port of
+  RCAEval's, `eval/baro.py`, MIT, attributed), and two leak detectors (shape-columns,
+  shape-time). Harness lock as in kama (`eval/harness.py`, `evals/harness.sha256`).
+- `yi eval baseline|score|reproduce-baro|evidence-coverage|metric-kinds`. Selftest in
+  `tests/unit/test_eval.py` (oracle 1.0, random at chance, empty and wrong 0, fabricated
+  evidence caught). 483 unit + 8 Elasticsearch tests.
+- On the VM (ROADMAP "First VM run", "Re-approved run"): BARO reproduces the published
+  RE2-TT numbers (6/6 faults to two decimals) after a port fix (memory in MB); harness
+  `3dae88a0b1ad` approved by Yi; dev: oracle 1.00, random at chance, **BARO AC@1 0.25,
+  AC@3 0.87, Avg@5 0.74** (the bar), evidence coverage 74/77. **Recording order leaks the
+  label** (nearest injection in time: 90% top-1): nothing that crosses cases may carry
+  times, dates or case ids.
+
+Done in S3 so far (decisions in `docs/ROADMAP.md`, "S3 decisions"):
+- The loop (`agent/loop.py`, ~200 lines): append-only history, ends on a valid
+  `submit_report`, a refusal, a nudge ignored, or the step budget; API errors retried,
+  then infra; Elasticsearch errors infra; bad tool calls go back to the model.
+- Seven read-only tools + submit (`agent/tools.py`), bound to one case id, search only;
+  the prompt (`agent/prompt.py`) is the same for every case and names no service.
+- The runner (`agent/runner.py`, `yi agent run`): one condition per results directory,
+  resumable, N cases at once, trajectories + transcripts + spans per case, scored by the
+  approved harness (hash unchanged by S3) and printed beside BARO.
+- Default model Sonnet 5.5 at effort high (Yi's call, 2026-10-12: half Opus 5.5's price;
+  Opus is measured once as S4's model A/B instead of assumed). Haiku 5.5 for plumbing.
+- Controls (`agent/policies.py`, `--placebo`): a free scripted policy that answers with
+  the tool's ranking (no model), and a placebo that shows only pre-fault data.
+- **Result on dev, 77 cases** (ROADMAP "S3 result"): top-1 BARO 0.25, tool-only 0.31,
+  Haiku placebo 0.03, **Haiku 5.5 0.99 ($0.005/case), Sonnet 5.5 1.00 ($0.031/case)**.
+  Root-cause localization is saturated; fault type is not (F1 RE2 0.46, RE3 0.00, with
+  systematic confusions: socket -> cpu, code faults -> mem). `yi agent compare` prints
+  variants side by side.
+- 504 unit + 22 Elasticsearch tests, one of which runs the VM's commands through the CLI.
+  S4 so far: `yi eval fault-signals` and `yi eval confusion` (free, read labels, live in
+  `analysis.py`, never imported by `agent/`); `--prompt v1|v2 --tools v1|v2` (v1 pinned
+  to S3's hashes); `yi eval agreement` (repeats case by case); `--unload-after`. 511 unit + 24 ES tests.
+  S4 result: ROADMAP "S4 result". CLI defaults stay v1 (the S3 agent): pass
+  `--prompt v2 --tools v2` for the final agent.
+
 Not done yet, in order:
-1. **S1 (data):** `yi data fetch` (Hugging Face `snapshot_download` of `re2*`, `re3*` and
-   `cases.parquet` into `YI_DATA_DIR`, run on the VM); a case schema; label blinding
-   (opaque case ids, labels in a grader-only file); a leakage test; a frozen, stratified,
-   seeded dev/test split with its hash pinned in a test; loading a case into
-   Elasticsearch indices named by opaque id. Make and record the open S1 decisions in
-   ROADMAP first.
-2. **S2 (eval harness before the agent):** graders, oracle/null/wrong baselines and a
-   selftest inside `make verify`; BARO scored on dev. Find out what RE3's F1-F5 mean
-   (from the paper; the data only says "code-level fault F1"). The Hugging Face copy has
-   no root-cause indicator column (only 8 RE3 Sock Shop cases ship `root_cause.txt`), so
-   S2 writes its own expected-evidence rules per fault type and documents them.
-3. S3 agent, S4 A/B improvements, S5 OpenRCA Bank + deploy: see ROADMAP.
+1. S5 OpenRCA Bank + deploy (ROADMAP "S5 decisions", "S5 plan"): step 1, the data, is
+   built (`data/openrca.py`, `yi data bank ...`; the labels are built on the VM from the
+   download, only their hash is pinned; split `evals/split_bank.json`, 34 dev / 102 test). Then the grader
+   (a port of OpenRCA's evaluate, checked against Microsoft's archived run), the agent
+   on Bank, test once, deploy. Bank data is for private evaluation: never commit it.
 
 ## Where this came from (decisions already made; don't re-litigate)
 
@@ -167,10 +235,20 @@ Not done yet, in order:
 - Yi runs everything that costs money or needs the VM (paid eval runs, the data
   download, Elasticsearch with real data). Give exact commands and say what to send
   back. Only Yi approves a harness hash; never pass an approval flag on Yi's behalf.
+- **Before handing Yi a VM command (rules from S3, where skipping them cost Yi hours):**
+  run that exact command through `yi` in the container first, on fixture data (the
+  CLI end-to-end test in `tests/integration/test_agent_es.py` is the pattern); never
+  pipe a long command through `tail`, `head` or anything else that hides progress; say
+  how long it should take, what "done" looks like, and how to tell a hang from slow work;
+  one block per step, with the expected output, before the next.
 - The cloud dev container: Hugging Face downloads are blocked (proxy 403); Docker works
   after `sudo dockerd &`; Elastic's image registry is blocked but Docker Hub is not
   (hence the `elasticsearch:9.1.0` image); its disk looks >90% used to ES, so disable
-  the disk threshold there (`docs/SETUP.md`), never on the VM.
+  the disk threshold there (`docs/SETUP.md`), never on the VM. It also can't raise
+  rlimits: start ES with a scratch override `services: {elasticsearch: {ulimits: !reset
+  {}}}` (`docker compose -f docker-compose.yml -f <override> up -d elasticsearch`); never
+  change the repo's compose file for it. The Hugging Face connector can read the
+  dataset's README, file listing and `cases.parquet` rows, though downloads are blocked.
 - Git: one long-lived working branch for everything (Yi's rule, 2026-10-11, as in kama):
   all work goes to branch `claude/jolly-euler-45xyyc` only. The first two commits are
   also on `main`. On the VM: `git fetch origin && git checkout claude/jolly-euler-45xyyc`.
@@ -183,6 +261,9 @@ make verify              # ruff lint + format check, mypy --strict, pytest (no n
 make es-up / es-down     # local Elasticsearch in Docker (127.0.0.1:9200)
 make es-test             # Elasticsearch integration tests (marker `es`)
 make live                # real-API tests (needs ANTHROPIC_API_KEY; costs money)
+uv run yi data --help    # fetch, check, inspect, audit, load, unload (data commands run on the VM)
+uv run yi eval --help    # baseline, score, reproduce-baro, evidence-coverage, metric-kinds
+uv run yi agent run --help  # the agent over a split (VM; costs money)
 ```
 
 Settings (`config.load_settings()`): `~/.yi/.env`, then `./.env`, then env vars (later
@@ -198,9 +279,31 @@ src/yi_agent/
   config.py   settings: ~/.yi/.env -> ./.env -> env vars                           (from kama)
   context.py  ContextMeter: request sizes exact from usage, the tail estimated     (vendored)
   outputs.py  OutputStore and cut(): results over the cap saved whole              (vendored)
+  cli.py      `yi data ...`, `yi eval ...`, `yi agent run`
+  agent/      loop (the ~200 lines), tools (read-only, one case), prompt, runner (split ->
+              trials, resumable, one condition per variant), summary (the one-call
+              baseline's fixed summary of a case), bank (the agent on OpenRCA Bank:
+              prompt, alert, report, runner)
+  analysis.py fault-signals: what each fault did to its root cause (reads labels; S4)
+  data/       rcaeval (names, ids, labels, fetch), split, telemetry (case dir -> docs),
+              openrca (Bank: queries, labels, split, fetch, check, cut into case dirs),
+              es_load (fresh indices per case, counts verified), alert, check (VM audits)
+  eval/       report (the agent's output format), scoring, grade, grounding, case_data
+              bank + openrca_evaluate (OpenRCA Bank grading, OpenRCA's evaluate vendored),
+              (grader reads Parquet), baro (port of RCAEval's), baselines, harness
+              (hash + approval), run (baseline -> trials -> scores.json), tables
+evals/grader/labels.json  id -> label; harness and graders only, never the agent
+evals/split.json          frozen dev / dev_small / test ids (hash pinned)
+evals/split_bank.json     frozen Bank dev / test query ids (hash pinned; Bank's labels
+                          live next to its download, never in the repo)
+evals/harness.sha256      the harness hash Yi approved (scoring refuses any other)
+evals/results/<variant>/<split>/  trials.jsonl + scores.json (with the harness hash)
+LICENSES/                 third-party licences (RCAEval for the BARO port; OpenRCA)
 tests/unit/          fast, no network
 tests/integration/   need Elasticsearch (marker `es`)
 tests/fakes.py       ScriptedProvider etc. for loop tests (from kama)
+tests/rcaeval_fixture.py  tiny synthetic cases in the real on-disk layout
+tests/openrca_fixture.py  a tiny synthetic Bank download in the real layout
 docs/                ROADMAP.md, SETUP.md
 scripts/wait_es.sh   readiness wait for make es-up
 ```
